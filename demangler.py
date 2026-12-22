@@ -216,7 +216,7 @@ def parse_function(s: str, i: int, modifiers: list[str], name='', rettype_mode: 
             rettype, i = ('', i)
         if rettype_mode == 'remove':
             rettype = ''
-        func_encoding = f'{rettype}{''.join(args)}' if name != '' else f'F{rettype}{''.join(args)}E'
+        func_encoding = f'{rettype}{"".join(args)}' if name != '' else f'F{rettype}{"".join(args)}E'
         if name != '':
             func_encoding = f'N{const_str}{name}E{func_encoding}'
         else:
@@ -249,6 +249,8 @@ def parse_type(s: str, i: int, modifiers: list[str] | None = None, name='', rett
             modifiers.append('*' if is_demangle() else 'P')
         elif c == 'R': # Reference
             modifiers.append('&' if is_demangle() else 'R')
+        elif c == 'O': # RValue reference
+            modifiers.append('&&' if is_demangle() else 'O')
         elif c == 'V': # Volatile
             modifiers.append(' volatile' if is_demangle() else 'V')
         elif c == 'U' or c == 'S': # Unsigned/Signed
@@ -340,13 +342,13 @@ def resolve_templates(s: str, remangle_add_length: bool) -> str:
                 return '(anonymous namespace)'
             else:
                 return '12_GLOBAL__N_1'
-        unnamed_type_m = re.match(r'^@class\$(\d*).+$', s)
+        unnamed_type_m = re.match(r'^@(?:class|enum)\$(\d*).+$', s)
         if unnamed_type_m != None:
             typenum = int(unnamed_type_m.group(1)) if unnamed_type_m.group(1) != '' else -1
             if is_demangle():
                 return f'{{unnamed type#{typenum + 2}}}'
             else:
-                return f'Ut{typenum if typenum > -1 else ''}_'
+                return f'Ut{typenum if typenum > -1 else ""}_'
         if not is_demangle() and remangle_add_length:
             return f'{len(s)}{s}'
         return s
@@ -363,7 +365,7 @@ def resolve_templates(s: str, remangle_add_length: bool) -> str:
         elif re.match(r'[-\d]+[>,]', s[i:]) != None:
             # Integer literal
             literal = re.match(r'[-\d]+', s[i:])[0]
-            template_str += literal if is_demangle() else f'XLi{literal.replace('-', 'n')}EE'
+            template_str += literal if is_demangle() else f'XLi{literal.replace("-", "n")}EE'
             i += len(literal)
         else:
             type, i = parse_type(s, i)
@@ -402,7 +404,11 @@ def demangle(s: str) -> str:
 
     template_depth = 0
     last_possible_end = -1
-    for i in range(1, len(s)):
+    start_search = 1
+    leading_underscores = re.match(r'^_*', s)
+    if leading_underscores != None:
+        start_search = leading_underscores.end()
+    for i in range(start_search, len(s)):
         if s[i] == '<':
             template_depth += 1
         elif s[i] == '>':
@@ -423,7 +429,7 @@ def demangle(s: str) -> str:
     else:
         class_name, i = parse_typename(remainder, 0)
 
-    if '<' in method:
+    if not method.startswith('__op') and '<' in method:
         template_start = method.find('<')
         pre_template, template = method[:template_start], method[template_start:]
         resolved_templates = resolve_templates(template, False)
@@ -439,17 +445,26 @@ def demangle(s: str) -> str:
 
     if method == '__vt':
         return f'vtable for {class_name}' if is_demangle() else f'_ZTVN{class_name}E'
+    if method == '__defctor' and is_demangle():
+        return f'default constructor of {class_name}'
     elif method.startswith('__op'):
-        # Use method because the type might contain templates
-        cv_type_name, _ = parse_type(method[4:], 0)
+        # Parse the conversion operator type, comes directly after __op
+        cv_type_name, op_end = parse_type(method, 4)
         pre_template = f'operator {cv_type_name}' if is_demangle() else f'cv{cv_type_name}'
-        # __op cannot be templated
-        resolved_templates = ''
+        # Templated conversion operator
+        if op_end < len(method):
+            resolved_templates = resolve_templates(method[op_end:], False)
+            rettype_mode = 'remove'
     elif pre_template in method_mapping:
         pre_template = method_mapping[pre_template][0 if is_demangle() else 1]
-        if is_demangle():
+        if pre_template == 'operator<' and resolved_templates != '':
+            pre_template = 'operator< '
+        if is_demangle() and '$CLS$' in pre_template:
             # __ct should use the template of the function, not of the parent class
-            last_class_name = re.sub(r'<.+>', '', class_name).split('::')[-1]
+            class_name_no_templates = class_name
+            while '<' in class_name_no_templates:
+                class_name_no_templates = re.sub(r'<[^<>]+>', '', class_name_no_templates)
+            last_class_name = class_name_no_templates.split('::')[-1]
             pre_template = pre_template.replace('$CLS$', last_class_name)
     else:
         if not is_demangle():
@@ -467,14 +482,18 @@ def demangle(s: str) -> str:
     elif not is_demangle():
         demangled = f'N{demangled}E'
 
+    # Covariant return thunks are marked with a @@
+    cov_ret_thunk = None
+    if remainder[i:].startswith('@@'):
+        cov_ret_thunk = remainder[i + 2:].split('@')[0]
+        i += 2 + len(cov_ret_thunk)
+
     if i < len(remainder) and remainder[i] == '@' and at_sym in ['LOCAL', 'GUARD']:
         subs = remainder[i + 1:].split('@')
         local_sym_name = subs[0]
         local_sym_extra = ('_' + subs[1]) if len(subs) > 1 else ''
         if not is_demangle():
             local_sym_name = str(len(local_sym_name)) + local_sym_name + local_sym_extra
-    elif at_sym == 'GUARD' and i >= len(remainder):
-        local_sym_name = method
     elif at_sym == 'STRING' and i < len(remainder) and remainder[i] == '@' and not is_demangle():
         local_sym_name = '_' + remainder[i + 1]
     else:
@@ -491,24 +510,37 @@ def demangle(s: str) -> str:
                 break
             demangled = demangled[:m.start(1) - 1] + m.group(1)
 
-        if at_sym == 'GUARD':
-            return f'guard variable for {demangled}'
-        elif at_sym == 'STRING':
-            return f'{demangled}::string literal'
-        elif len(thunk_offsets) > 0:
+        if len(thunk_offsets) > 0 or cov_ret_thunk is not None:
             thunk_type = 'virtual' if len(thunk_offsets) == 2 else 'non-virtual'
-            return f'{thunk_type} thunk to {demangled}'
-        else:
-            return demangled
+            if cov_ret_thunk is not None:
+                thunk_type = 'covariant return'
+            demangled = f'{thunk_type} thunk to {demangled}'
+        if at_sym == 'STRING':
+            demangled += '::string literal'
+        if at_sym == 'GUARD':
+            demangled = f'guard variable for {demangled}'
+        return demangled
     else:
-        if len(thunk_offsets) == 1:
-            demangled = f'Th{thunk_offsets[0]}_{demangled}'
-        elif len(thunk_offsets) == 2:
-            demangled = f'Tv{thunk_offsets[0]}_n{thunk_offsets[1]}_{demangled}'
+        if len(thunk_offsets) != 0 or cov_ret_thunk is not None:
+            thunk_char = 'v' if len(thunk_offsets) == 2 else 'h'
+            if cov_ret_thunk is not None:
+                # Unfortunately, MWCC mangles covariant return thunks by saving the full
+                # type name, rather than the adjustment to the type (like Itanium does).
+                # This means the conversion is lossy and we instead just use the hash of the
+                # return type as the adjustment, to ensure that at least uniqueness is preserved.
+                if len(thunk_offsets) == 0:
+                    # Return thunk without pointer adjustment
+                    thunk_offsets.append(0)
+                thunk_offsets.append(f'h{hash(cov_ret_thunk) & 0xFFFF}')
+                thunk_char = 'c' + thunk_char
+            demangled = f'T{thunk_char}{'_'.join([str(o) for o in thunk_offsets])}_{demangled}'
         if at_sym == 'LOCAL':
             demangled = f'Z{demangled}E{local_sym_name}'
         if at_sym == 'GUARD':
-            demangled = f'GVZ{demangled}E{local_sym_name}'
+            if local_sym_name != '':
+                demangled = f'GVZ{demangled}E{local_sym_name}'
+            else:
+                demangled = f'GV{demangled}'
         if at_sym == 'STRING':
             demangled = f'Z{demangled}Es{local_sym_name}'
         return f'_Z{demangled}'
