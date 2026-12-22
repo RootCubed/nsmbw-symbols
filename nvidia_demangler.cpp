@@ -43,8 +43,10 @@ void parseQClass(const std::string &mangled, std::string &out, int &pos) {
     int count = mangled.at(pos) - '0';
     pos++;
     for (int i = 0; i < count; i++) {
-        parseSimpleClass(mangled, out, pos);
-        if (i < count - 1) out += "::";
+        try {
+            parseClassOrBasicType(mangled, out, pos);
+            if (i < count - 1) out += "::";
+        } catch (const std::exception &) {}
     }
 }
 void parseSimpleClass(const std::string &mangled, std::string &out, int &pos) {
@@ -153,7 +155,7 @@ const std::string demangle(const std::string &mangled) {
         }
         res += funcName;
     } catch(const std::exception &e) {}
-    
+
     if (i == mangled.size()) return res;
 
     // Probably not how NVIDIA did it, but I can't get it to work by supporting const functions in parseArgType
