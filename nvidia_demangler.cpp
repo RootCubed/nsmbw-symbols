@@ -134,6 +134,10 @@ const std::string demangle(const std::string &mangled) {
     while (i < mangled.size()) {
         funcName += mangled[i];
         i++;
+        if (mangled.substr(0, 2) == "__" && i < 2) {
+            // Skip past __
+            continue;
+        }
         // Followed by /__[CFQ0-9]/?
         if (i <= mangled.size() - 3 && mangled[i] == '_' && mangled[i + 1] == '_') {
             char cAfter = mangled[i + 2];
