@@ -6,6 +6,7 @@
 #include <iostream>
 #include <cctype>
 #include <map>
+#include <cstring>
 
 // Demangler bug: Doesn't support types like x (long long)
 const std::map<char, std::string> basicTypes {
@@ -130,24 +131,22 @@ void parseFunction(const std::string &mangled, std::string &out, int &pos) {
 
 const std::string demangle(const std::string &mangled) {
     std::string funcName;
-    int i = 0;
-    while (i < mangled.size()) {
-        funcName += mangled[i];
-        i++;
-        if (mangled.substr(0, 2) == "__" && i < 2) {
-            // Skip past __
-            continue;
-        }
+    int funcStart = -1;
+    for (int i = mangled.size() - 3; i >= 1; i--) {
         // Followed by /__[CFQ0-9]/?
-        if (i <= mangled.size() - 3 && mangled[i] == '_' && mangled[i + 1] == '_') {
+        if (mangled[i] == '_' && mangled[i + 1] == '_') {
             char cAfter = mangled[i + 2];
-            if (cAfter == 'C' || cAfter == 'F' || cAfter == 'Q' || std::isdigit(cAfter)) break;
+            if (cAfter == 'C' || cAfter == 'F' || cAfter == 'Q' || std::isdigit(cAfter)) {
+                funcStart = i;
+                break;
+            }
         }
     }
-    if (i == mangled.size()) return funcName;
+    funcName = mangled.substr(0, funcStart);
+    if (funcStart == -1) return mangled;
 
     // Skip past __
-    i += 2;
+    int i = funcStart + 2;
 
     std::string res;
 
